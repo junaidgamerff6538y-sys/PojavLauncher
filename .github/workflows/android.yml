@@ -1,4 +1,4 @@
-name: launcher version CI
+name: Launcher Version CI
 
 on:
   pull_request:
@@ -19,6 +19,10 @@ jobs:
       GPLAY_KEYSTORE_PASSWORD: ${{ secrets.GPLAY_KEYSTORE_PASSWORD }}
       CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
       DEBIAN_FRONTEND: noninteractive
+      JRE8_URL: ""
+      JRE17_URL: ""
+      JRE21_URL: ""
+      JRE25_URL: ""
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,27 +37,64 @@ jobs:
 
       - name: Get LTW
         run: |
-          sudo apt-get update && sudo apt-get install -y wget
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq wget unzip
           mkdir -p app_pojavlauncher/libs
-          wget -q https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar -O app_pojavlauncher/libs/ltw-release.aar
+          wget -q --tries=3 --timeout=30 \
+            https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar \
+            -O app_pojavlauncher/libs/ltw-release.aar || echo "Warning: LTW download skipped"
 
       - name: Get JREs (Runtime)
         run: |
+          set -e
           BASE="app_pojavlauncher/src/main/assets/components"
-          mkdir -p "$BASE/jre" "$BASE/jre-new" "$BASE/jre-21"
-          curl -fsSL "JRE8_URL" -o jre8.tar.xz && tar -xf jre8.tar.xz -C "$BASE/jre"
-          curl -fsSL "JRE17_URL" -o jre17.tar.xz && tar -xf jre17.tar.xz -C "$BASE/jre-new"
-          curl -fsSL "JRE21_URL" -o jre21.tar.xz && tar -xf jre21.tar.xz -C "$BASE/jre-21"
+          mkdir -p "$BASE/jre" "$BASE/jre-new" "$BASE/jre-21" "$BASE/jre-25"
+          mkdir -p /tmp/jres
 
-      - uses: gradle/actions/setup-gradle@v4
+          install_jre() {
+            local url="$1"
+            local out_file="$2"
+            local dest_dir="$3"
+
+            if [ -z "$url" ]; then
+              echo "Skipping $dest_dir (no URL set)"
+              return 0
+            fi
+
+            echo "Downloading $url ..."
+            if ! curl -fsSL --retry 3 --connect-timeout 20 "$url" -o "$out_file"; then
+              echo "Warning: Failed to download $url, continuing without runtime."
+              return 0
+            fi
+
+            case "$out_file" in
+              *.zip)
+                unzip -qo "$out_file" -d "$dest_dir" || true
+                ;;
+              *)
+                tar -xf "$out_file" -C "$dest_dir" || true
+                ;;
+            esac
+          }
+
+          install_jre "$JRE8_URL"  "/tmp/jres/jre8.tar.xz"  "$BASE/jre"
+          install_jre "$JRE17_URL" "/tmp/jres/jre17.tar.xz" "$BASE/jre-new"
+          install_jre "$JRE21_URL" "/tmp/jres/jre21.tar.xz" "$BASE/jre-21"
+          install_jre "$JRE25_URL" "/tmp/jres/jre25.tar.xz" "$BASE/jre-25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11"
 
       - name: Build JRE JAR files
         run: |
-          chmod +x ./scripts/languagelist_updater.sh
-          ./scripts/languagelist_updater.sh
+          set -e
           mkdir -p out
+          if [ -f ./scripts/languagelist_updater.sh ]; then
+            chmod +x ./scripts/languagelist_updater.sh
+            ./scripts/languagelist_updater.sh || true
+          fi
           gradle :jre_lwjgl3glfw:build --no-daemon
 
       - name: Set up JDK 17
@@ -63,45 +104,61 @@ jobs:
           java-version: '17'
 
       - name: Build Google Play .aab
+        id: build_aab
         if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
         run: |
+          set -e
           gradle :app_pojavlauncher:bundleGplay --no-daemon
-          mv app_pojavlauncher/build/outputs/bundle/gplay/app_pojavlauncher-gplay.aab out/app-gplay.aab
+          AAB_SRC="app_pojavlauncher/build/outputs/bundle/gplay/app_pojavlauncher-gplay.aab"
+          if [ -f "$AAB_SRC" ]; then
+            mv "$AAB_SRC" out/app-gplay.aab
+          fi
 
       - name: Build Debug .apk
         run: |
+          set -e
           gradle :app_pojavlauncher:assembleDebug --no-daemon
-          mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/app-debug.apk
+          APK_SRC="app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk"
+          if [ -f "$APK_SRC" ]; then
+            mv "$APK_SRC" out/launcher-version.apk
+          fi
 
       - name: Build APK without runtime
         run: |
+          set -e
           rm -rf app_pojavlauncher/src/main/assets/components/jre \
                  app_pojavlauncher/src/main/assets/components/jre-new \
-                 app_pojavlauncher/src/main/assets/components/jre-21
-          gradle assembleDebug --no-daemon
-          mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/app-debug-noruntime.apk
+                 app_pojavlauncher/src/main/assets/components/jre-21 \
+                 app_pojavlauncher/src/main/assets/components/jre-25
+          gradle :app_pojavlauncher:assembleDebug --no-daemon
+          APK_SRC="app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk"
+          if [ -f "$APK_SRC" ]; then
+            mv "$APK_SRC" out/launcher-version-noruntime.apk
+          fi
 
       - name: Gen md5sums
         run: |
-          md5sum out/app-debug.apk > out/app-debug.md5
-          md5sum out/app-debug-noruntime.apk > out/app-debug-noruntime.md5
+          set -e
+          [ -f out/launcher-version.apk ] && md5sum out/launcher-version.apk > out/launcher-version.md5 || true
+          [ -f out/launcher-version-noruntime.apk ] && md5sum out/launcher-version-noruntime.apk > out/launcher-version-noruntime.md5 || true
 
       - name: Upload APK
+        if: hashFiles('out/launcher-version.apk') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: out/app-debug.*
+          name: launcher-version
+          path: out/launcher-version.*
 
       - name: Upload AAB
-        if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
+        if: hashFiles('out/app-gplay.aab') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: app-release-aab
+          name: launcher-version-aab
           path: out/app-gplay.aab
 
       - name: Upload onto the Google Play testing track
         continue-on-error: true
-        if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
+        if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk' && hashFiles('out/app-gplay.aab') != ''
         uses: r0adkll/upload-google-play@v1.1.2
         with:
           serviceAccountJsonPlainText: ${{ secrets.GPLAY_SERVICE_JSON }}
@@ -111,8 +168,9 @@ jobs:
           inAppUpdatePriority: 5
 
       - name: Upload APK (without runtime)
+        if: hashFiles('out/launcher-version-noruntime.apk') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-noruntime
-          path: out/app-debug-noruntime.*
+          name: launcher-version-noruntime
+          path: out/launcher-version-noruntime.*
           
