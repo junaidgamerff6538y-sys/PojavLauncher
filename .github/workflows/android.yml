@@ -1,4 +1,4 @@
-name: Android CI
+name: launcher version CI
 
 on:
   pull_request:
@@ -13,9 +13,12 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
     env:
       GPLAY_KEYSTORE_PASSWORD: ${{ secrets.GPLAY_KEYSTORE_PASSWORD }}
       CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,46 +26,24 @@ jobs:
           submodules: "recursive"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Get LTW
         run: |
-          apt update && apt install wget
-          cd app_pojavlauncher/libs
-          wget https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar
+          sudo apt-get update && sudo apt-get install -y wget
+          mkdir -p app_pojavlauncher/libs
+          wget -q https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar -O app_pojavlauncher/libs/ltw-release.aar
 
-      - name: Get JRE 8
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: app_pojavlauncher/src/main/assets/components/jre
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre8
-          name: jre8-pojav
-
-      - name: Get JRE17
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: app_pojavlauncher/src/main/assets/components/jre-new
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre17-21
-          name: jre17-pojav
-
-      - name: Get JRE21
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: app_pojavlauncher/src/main/assets/components/jre-21
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre17-21
-          name: jre21-pojav
+      - name: Get JREs (Runtime)
+        run: |
+          BASE="app_pojavlauncher/src/main/assets/components"
+          mkdir -p "$BASE/jre" "$BASE/jre-new" "$BASE/jre-21"
+          curl -fsSL "JRE8_URL" -o jre8.tar.xz && tar -xf jre8.tar.xz -C "$BASE/jre"
+          curl -fsSL "JRE17_URL" -o jre17.tar.xz && tar -xf jre17.tar.xz -C "$BASE/jre-new"
+          curl -fsSL "JRE21_URL" -o jre21.tar.xz && tar -xf jre21.tar.xz -C "$BASE/jre-21"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -70,14 +51,13 @@ jobs:
 
       - name: Build JRE JAR files
         run: |
+          chmod +x ./scripts/languagelist_updater.sh
           ./scripts/languagelist_updater.sh
-
-          mkdir out
-          # Build JRE JAR files (security manager, etc...)
+          mkdir -p out
           gradle :jre_lwjgl3glfw:build --no-daemon
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -85,22 +65,22 @@ jobs:
       - name: Build Google Play .aab
         if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
         run: |
-          gradle :app_pojavlauncher:bundleGplay
+          gradle :app_pojavlauncher:bundleGplay --no-daemon
           mv app_pojavlauncher/build/outputs/bundle/gplay/app_pojavlauncher-gplay.aab out/app-gplay.aab
 
       - name: Build Debug .apk
         run: |
-          # Build the launcher
-          gradle :app_pojavlauncher:assembleDebug
+          gradle :app_pojavlauncher:assembleDebug --no-daemon
           mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/app-debug.apk
 
       - name: Build APK without runtime
         run: |
-          rm -r app_pojavlauncher/src/main/assets/components/jre
-          rm -r app_pojavlauncher/src/main/assets/components/jre-new
-          rm -r app_pojavlauncher/src/main/assets/components/jre-21
-          gradle assembleDebug
+          rm -rf app_pojavlauncher/src/main/assets/components/jre \
+                 app_pojavlauncher/src/main/assets/components/jre-new \
+                 app_pojavlauncher/src/main/assets/components/jre-21
+          gradle assembleDebug --no-daemon
           mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/app-debug-noruntime.apk
+
       - name: Gen md5sums
         run: |
           md5sum out/app-debug.apk > out/app-debug.md5
@@ -113,6 +93,7 @@ jobs:
           path: out/app-debug.*
 
       - name: Upload AAB
+        if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-aab
@@ -134,4 +115,4 @@ jobs:
         with:
           name: app-debug-noruntime
           path: out/app-debug-noruntime.*
-
+          
