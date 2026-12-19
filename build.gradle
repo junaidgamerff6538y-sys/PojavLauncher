@@ -6,8 +6,7 @@ plugins {
 }
 
 ext {
-    // অন্য মডিউল থেকে সহজে ব্যবহারের জন্য: rootProject.ext.getGitHash("app_pojavlauncher")
-    getGitHash = { String modulePath = "" ->
+    getGitHash = { String modulePath ->
         return resolveGitHash(modulePath)
     }
     isGitRepo = { ->
@@ -69,6 +68,6 @@ boolean checkGitRepository() {
     }
 }
 
-tasks.register("clean", Delete) {
+tasks.register("cleanBuildDir", Delete) {
     delete rootProject.layout.buildDirectory
 }
