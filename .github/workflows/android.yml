@@ -1,174 +1,135 @@
-name: Launcher Version CI
+name: Android CI
 
 on:
-  pull_request:
-    branches-ignore:
-      - 'l10n_v3_openjdk2'
-    types: [ opened, reopened ]
   push:
-    branches-ignore:
-      - 'l10n_v3_openjdk2'
   workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+env:
+    CCACHE_NOHASHDIR: "true"
+
+permissions:
+  contents: write
+  actions: write
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    permissions:
-      contents: read
     env:
-      GPLAY_KEYSTORE_PASSWORD: ${{ secrets.GPLAY_KEYSTORE_PASSWORD }}
+      UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_NEXT_KEYSTORE_PASSWORD }}
+      MOJOPUB_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_NEXT_KEYSTORE_PASSWORD }}
       CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
-      DEBIAN_FRONTEND: noninteractive
-      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-      JRE8_URL: ${{ secrets.JRE8_URL }}
-      JRE17_URL: ${{ secrets.JRE17_URL }}
-      JRE21_URL: ${{ secrets.JRE21_URL }}
-      JRE25_URL: ${{ secrets.JRE25_URL }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v3
         with:
-          submodules: "recursive"
-
-      - name: Setup Node.js environment
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '21'
+          submodules: true
 
       - name: Get LTW
-        run: |
-          set -e
-          sudo apt-get update -qq && sudo apt-get install -y -qq wget unzip xz-utils
-          mkdir -p app_pojavlauncher/libs
-          wget -q --tries=3 --timeout=30 \
-            https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar \
-            -O app_pojavlauncher/libs/ltw-release.aar || true
-          if [ ! -s app_pojavlauncher/libs/ltw-release.aar ]; then
-            echo "Warning: LTW file missing or empty; removing placeholder."
-            rm -f app_pojavlauncher/libs/ltw-release.aar
-          fi
-
-      - name: Get JREs (8, 17, 21, 25)
-        run: |
-          set -e
-          BASE="app_pojavlauncher/src/main/assets/components"
-          rm -rf "$BASE/jre" "$BASE/jre-new" "$BASE/jre-21" "$BASE/jre-25"
-          mkdir -p "$BASE/jre" "$BASE/jre-new" "$BASE/jre-21" "$BASE/jre-25" /tmp/jres
-
-          install_jre() {
-            local name="$1"
-            local url="$2"
-            local out_file="$3"
-            local dest_dir="$4"
-
-            if [ -z "$url" ]; then
-              echo "Warning: $name URL is empty; skipping (no runtime for this version)."
-              return 0
-            fi
-
-            echo "Downloading $name from$url ..."
-            if ! curl -fsSL --retry 3 --connect-timeout 20 "$url" -o "$out_file"; then
-              echo "Warning: Failed to download $name; continuing."
-              return 0
-            fi
-
-            case "$out_file" in
-              *.zip)
-                unzip -qo "$out_file" -d "$dest_dir" || true
-                ;;
-              *)
-                tar -xf "$out_file" -C "$dest_dir" || true
-                ;;
-            esac
-
-            local count
-            count=$(find "$dest_dir" -mindepth 1 -maxdepth 1 | wc -l)
-            if [ "$count" -eq 1 ]; then
-              local inner
-              inner=$(find "$dest_dir" -mindepth 1 -maxdepth 1)
-              if [ -d "$inner" ]; then
-                shopt -s dotglob nullglob
-                mv "$inner"/* "$dest_dir"/
-                rmdir "$inner" || true
-                shopt -u dotglob nullglob
-              fi
-            fi
-
-            echo "Installed $name ->$dest_dir"
-            ls -la "$dest_dir"
-          }
-
-          install_jre "JRE 8"  "$JRE8_URL"  "/tmp/jres/jre8.tar.xz"  "$BASE/jre"
-          install_jre "JRE 17" "$JRE17_URL" "/tmp/jres/jre17.tar.xz" "$BASE/jre-new"
-          install_jre "JRE 21" "$JRE21_URL" "/tmp/jres/jre21.tar.xz" "$BASE/jre-21"
-          install_jre "JRE 25" "$JRE25_URL" "/tmp/jres/jre25.tar.xz" "$BASE/jre-25"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: dawidd6/action-download-artifact@v6
+        continue-on-error: true
         with:
-          gradle-version: "8.11"
+          repo: MojoLauncher/LTW
+          workflow: android.yml
+          workflow_conclusion: success
+          name: output-aar
+          path: app_mojo/libs
 
-      - name: Build JRE JAR files
-        run: |
-          set -e
-          mkdir -p out
-          if [ -f ./scripts/languagelist_updater.sh ]; then
-            chmod +x ./scripts/languagelist_updater.sh
-            ./scripts/languagelist_updater.sh || true
-          fi
-          gradle :jre_lwjgl3glfw:build --no-daemon --stacktrace
+      - name: Get Mesa
+        uses: dawidd6/action-download-artifact@v6  
+        continue-on-error: true
+        with:
+          github_token: ${{ secrets.MESA_ACTIONS }}
+          repo: MojoLauncher/mesa-unified2
+          workflow: android.yml
+          workflow_conclusion: success
+          branch: mojo/26.3
+          name: mesa-aar
+          path: app_mojo/libs
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.5"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v3
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Build Google Play .aab
-        id: build_aab
-        if: github.repository_owner == 'PojavLauncherTeam' && github.ref_name == 'v3_openjdk'
-        run: |
-          set -e
-          gradle :app_pojavlauncher:bundleGplay --no-daemon --stacktrace
-          AAB_FILE=$(find app_pojavlauncher/build/outputs/bundle -name "*.aab" | head -n 1)
-          if [ -n "$AAB_FILE" ] && [ -f "$AAB_FILE" ]; then
-            mv "$AAB_FILE" out/app-gplay.aab
-          fi
+      - name: Setup CCache
+        uses: jianmingyong/ccache-action@v1
+        with:
+          ccache-key-prefix: ccache_cache_1
+          max-size: 1G
 
-      - name: Build Debug .apk (with JRE 8/17/21/25)
+      - name: Create out directory
+        run: mkdir out
+      - name: Build Publishing .aab
+        if: github.repository_owner == 'MojoLauncher' && github.ref_name == 'v3_openjdk'
         run: |
-          set -e
-          gradle :app_pojavlauncher:assembleDebug --no-daemon --stacktrace --info || {
-            echo "=== Recent Gradle errors ==="
-            gradle :app_pojavlauncher:assembleDebug --no-daemon --console=plain | tail -n 60 || true
-            exit 1
-          }
-          APK_FILE=$(find app_pojavlauncher/build/outputs/apk -path "*debug*" -name "*.apk" | head -n 1)
-          if [ -z "$APK_FILE" ]; then
-            echo "ERROR: Debug APK not found!"
-            find app_pojavlauncher/build/outputs -type f || true
-            exit 1
-          fi
-          echo "Found Debug APK: $APK_FILE"
-          mv "$APK_FILE" out/launcher-version.apk
+          gradle :app_mojo:bundleFullGplay
+          mv app_mojo/build/outputs/bundle/fullGplay/app_mojo-full-gplay.aab out/app-gplay.aab
 
-      - name: Gen md5sum (with runtime)
+      - name: Build Debug .apk
         run: |
-          set -e
-          md5sum out/launcher-version.apk > out/launcher-version.md5
+          # Build the launcher
+          gradle :app_mojo:assembleFullDebug
+          mv app_mojo/build/outputs/apk/full/debug/app_mojo-full-debug.apk out/app-debug-full.apk
 
-      - name: Upload APK (with JRE 8/17/21/25)
+      - name: Build Debug .apk (No runtime)
+        run: |
+          gradle :app_mojo:assembleNoruntimeDebug
+          mv app_mojo/build/outputs/apk/noruntime/debug/app_mojo-noruntime-debug.apk out/app-debug-noruntime.apk
+      - name: Build Nightly Release .apk
+        if: github.repository_owner == 'MojoLauncher' && github.ref_name == 'v3_openjdk'
+        run: |
+          gradle :app_mojo:assembleFullPubRelease
+          mv app_mojo/build/outputs/apk/full/pubRelease/app_mojo-full-pubRelease.apk out/MojoLauncher-release.apk
+      - name: Gen md5sums
+        run: |
+          md5sum out/app-debug-full.apk > out/app-debug-full.md5
+          md5sum out/app-debug-noruntime.apk > out/app-debug-noruntime.md5
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: launcher-version
-          path: out/launcher-version.*
+          name: app-debug
+          path: out/app-debug-full.apk
+
+      - name: Upload Debug APK (No runtime)
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-noruntime
+          path: out/app-debug-noruntime.apk
+
+      - name: Release Nightly APK
+        if: github.repository_owner == 'MojoLauncher' && github.ref_name == 'v3_openjdk'
+        uses: softprops/action-gh-release@v3
+        with:
+          name: MojoLauncher Nightly Builds
+          prerelease: true
+          tag_name: nightly
+          body: |
+            MojoLauncher nightly build.
+            Commit hash: ${{ github.sha }}
+          files: |
+            out/MojoLauncher-release.apk
 
       - name: Upload AAB
-        if: hashFiles('out/app-gplay.aab') != ''
-        
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-aab
+          path: out/app-gplay.aab
+
+      - name: Upload onto the Google Play testing track
+        continue-on-error: true
+        if: github.repository_owner == 'MojoLauncher' && github.ref_name == 'v3_openjdk'
+        uses: r0adkll/upload-google-play@v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.SERVICE_JSON }}
+          packageName: git.artdeell.mjlaunch
+          releaseFiles: out/app-gplay.aab
+          track: internal
+          inAppUpdatePriority: 5
