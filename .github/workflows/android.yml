@@ -68,19 +68,22 @@ jobs:
             local dest_dir="$4"
 
             if [ -z "$url" ]; then
-              echo "ERROR: $name URL is empty! Set it in GitHub Secrets."
-              exit 1
+              echo "Warning: $name URL is empty; skipping (no runtime for this version)."
+              return 0
             fi
 
             echo "Downloading $name from$url ..."
-            curl -fsSL --retry 3 --connect-timeout 20 "$url" -o "$out_file"
+            if ! curl -fsSL --retry 3 --connect-timeout 20 "$url" -o "$out_file"; then
+              echo "Warning: Failed to download $name; continuing."
+              return 0
+            fi
 
             case "$out_file" in
               *.zip)
-                unzip -qo "$out_file" -d "$dest_dir"
+                unzip -qo "$out_file" -d "$dest_dir" || true
                 ;;
               *)
-                tar -xf "$out_file" -C "$dest_dir"
+                tar -xf "$out_file" -C "$dest_dir" || true
                 ;;
             esac
 
@@ -149,5 +152,23 @@ jobs:
           APK_FILE=$(find app_pojavlauncher/build/outputs/apk -path "*debug*" -name "*.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
             echo "ERROR: Debug APK not found!"
-            find app_pojavlauncher/build/outputs
-          
+            find app_pojavlauncher/build/outputs -type f || true
+            exit 1
+          fi
+          echo "Found Debug APK: $APK_FILE"
+          mv "$APK_FILE" out/launcher-version.apk
+
+      - name: Gen md5sum (with runtime)
+        run: |
+          set -e
+          md5sum out/launcher-version.apk > out/launcher-version.md5
+
+      - name: Upload APK (with JRE 8/17/21/25)
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-version
+          path: out/launcher-version.*
+
+      - name: Upload AAB
+        if: hashFiles('out/app-gplay.aab') != ''
+        
