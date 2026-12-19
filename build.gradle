@@ -1,33 +1,74 @@
 import java.io.IOException
-plugins{
+
+plugins {
     id 'com.android.application' version '8.7.2' apply false
     id 'com.android.library' version '8.7.2' apply false
 }
 
-String getGitHash(String project) {
-    def command = Runtime.getRuntime().exec("git rev-list -1 HEAD " + project)
-    def returnCode = command.waitFor()
-    if (returnCode != 0) {
-        throw new IOException("Command 'getGitHash()' exited with " + returnCode)
+ext {
+    // অন্য মডিউল থেকে সহজে ব্যবহারের জন্য: rootProject.ext.getGitHash("app_pojavlauncher")
+    getGitHash = { String modulePath = "" ->
+        return resolveGitHash(modulePath)
     }
-    String gitCommitHash = command.inputStream.text.trim()
-    return gitCommitHash
+    isGitRepo = { ->
+        return checkGitRepository()
+    }
 }
 
-Boolean gitUsed() {
-    def returnCode = Runtime.getRuntime().exec("git rev-parse --is-inside-work-tree").waitFor()
-    switch(returnCode){
-        case 127:
-          println("git not found");
-          return false;
-          break;
-        case 128:
-          println("not inside a git repository");
-          return false;
-          break;
-        case 0:
-          return true;
-        default:
-          throw new IOException("Command 'gitUsed()' exited with " + returnCode)
-  }
+String resolveGitHash(String modulePath) {
+    if (!checkGitRepository()) {
+        return "nogit"
+    }
+
+    try {
+        List<String> command = ["git", "rev-list", "-1", "HEAD"]
+        if (modulePath != null && !modulePath.trim().isEmpty()) {
+            command.add("--")
+            command.add(modulePath.trim())
+        }
+
+        Process process = new ProcessBuilder(command)
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+
+        String output = process.inputStream.getText("UTF-8").trim()
+        int exitCode = process.waitFor()
+
+        if (exitCode != 0 || output.isEmpty()) {
+            logger.warn("Git hash lookup failed for '${modulePath}' (exit=${exitCode}). Using 'nogit'.")
+            return "nogit"
+        }
+
+        return output.take(12)
+    } catch (IOException | InterruptedException e) {
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        logger.warn("Git hash lookup error for '${modulePath}': ${e.message}. Using 'nogit'.")
+        return "nogit"
+    }
+}
+
+boolean checkGitRepository() {
+    try {
+        Process process = new ProcessBuilder("git", "rev-parse", "--is-inside-work-tree")
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+
+        String output = process.inputStream.getText("UTF-8").trim()
+        int exitCode = process.waitFor()
+
+        return exitCode == 0 && "true".equalsIgnoreCase(output)
+    } catch (IOException | InterruptedException e) {
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return false
+    }
+}
+
+tasks.register("clean", Delete) {
+    delete rootProject.layout.buildDirectory
 }
